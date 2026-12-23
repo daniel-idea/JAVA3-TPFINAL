@@ -1,107 +1,238 @@
 package cal.hautlesbas.repository;
 
-import cal.hautlesbas.database.ConnectionPool;
 import cal.hautlesbas.objects.Chaussette;
 import cal.hautlesbas.objects.Vente;
 
-import java.sql.*;
+import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.LocalDate;
-import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.Set;
 
 public class VenteRepository {
 
-    public Vente newVente(String client, Set<Integer> chaussetteId) throws SQLException {
+    private final DataSource dataSource;
 
-        String insertVente = "INSERT INTO ventes (date_vente, client) VALUES (?, ?)";
-        String UpdateChaussette = "UPDATE chaussettes SET vente_id = ? WHERE id = ? AND vente_id IS NULL";
+    public VenteRepository(DataSource dataSource) {
+        this.dataSource = dataSource;
+    }
+
+    public Vente newVente(String client, Set<Integer> chaussetteIds) throws SQLException {
+
+        String sql = "INSERT INTO ventes (date_vente, client) VALUES (?, ?)";
 
 
-        LocalDate aujourdhui = LocalDate.now();
+        try (Connection conn = dataSource.getConnection()) {
 
-        try (Connection conn = ConnectionPool.getConnection()) {
-            conn.setAutoCommit(false); // Début de la transaction
+            conn.setAutoCommit(false); // début de la transaction
 
-            try {
-                // on créer la vente en premier
+
+            try (PreparedStatement stmt = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+
+                stmt.setObject(1, LocalDate.now());
+
+                stmt.setString(2, client);
+
+                stmt.executeUpdate();
+
+
                 int venteId;
 
-                try (PreparedStatement stmt = conn.prepareStatement(insertVente, Statement.RETURN_GENERATED_KEYS)) {
-                    stmt.setDate(1, java.sql.Date.valueOf(aujourdhui));
-                    stmt.setString(2, client);
+                try (ResultSet rs = stmt.getGeneratedKeys()) {
 
-                    stmt.executeUpdate();
+                    rs.next();
 
-                    try (ResultSet rs = stmt.getGeneratedKeys()) {
-
-                        if (!rs.next()) {
-
-                            throw new SQLException("Impossible de récupérer l'id de la vente.");
-
-                        }
-                        venteId = rs.getInt(1);
-                    }
+                    venteId = rs.getInt(1);
                 }
 
-                // On associe chaque chaussette si dispo
-                try (PreparedStatement stmt = conn.prepareStatement(UpdateChaussette)) {
+                associerChaussettes(conn, venteId, chaussetteIds);
+                Vente vente = trouverVente(conn, venteId);
 
-                    for (int chaussetteIds: chaussetteId) {
-                        stmt.setInt(1, venteId);
+                conn.commit(); // tout est good, on valide
+
+               return vente;
 
 
-                        stmt.setInt(2, chaussetteIds);
 
-                        int lignesModifiees = stmt.executeUpdate();
+            } catch (Exception e) {
+                conn.rollback(); // une err, on cancel tout
+                throw e;
+            }
+        }
+    }
 
-                        if (lignesModifiees == 0) {
-                            throw new IllegalStateException(
-                                    "La chaussette id=" + chaussetteIds + " n'existe pas ou est déjà vendue."
-                            );
-                        }
-                    }
-                }
+    public Vente ajouterChaussettes(int venteId, Set<Integer> chaussetteIds) throws SQLException {
 
-                conn.commit(); // SI tout good on valide
+        try (Connection conn = dataSource.getConnection()) {
 
-                Set<Chaussette> chaussettes = chargerChaussettesParVente(venteId);
-                return new Vente(venteId, aujourdhui, client, chaussettes);
+            conn.setAutoCommit(false);
 
-            } catch (Exception error) {
-                conn.rollback(); // si erreur on revient et on cancel
-                throw error;
+            try {
 
-            } finally {
-                conn.setAutoCommit(true);
+                trouverVente(conn, venteId); // lance une err si la vente n'existe pas
+
+                associerChaussettes(conn, venteId, chaussetteIds);
+
+
+
+                Vente vente = trouverVente(conn, venteId);
+
+                conn.commit();
+
+                return vente;
+
+            } catch (Exception e) {
+                conn.rollback();
+                throw e;
             }
         }
     }
 
 
+    // renvoie false si la vente n'existe pas
+    public boolean supprimer(int id) throws SQLException {
+        String sql = "DELETE FROM ventes WHERE id = ?";
+
+        try (Connection conn = dataSource.getConnection();
 
 
-    private Set<Chaussette> chargerChaussettesParVente(int venteId) throws SQLException {
-        String sql = "SELECT id, taille, couleur, tissu, prix FROM chaussettes WHERE vente_id = ?";
-        Set<Chaussette> chaussettes = new HashSet<>();
-
-        try (Connection conn = ConnectionPool.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
 
-            stmt.setInt(1, venteId);
+            stmt.setInt(1, id);
+
+            return stmt.executeUpdate() > 0;
+        }
+    }
+
+    public List<Vente> listerToutes() throws SQLException {
+
+
+        String sql = "SELECT id FROM ventes ORDER BY id";
+
+
+        List<Vente> ventes = new ArrayList<>();
+
+
+
+        try (Connection conn = dataSource.getConnection();
+
+             PreparedStatement stmt = conn.prepareStatement(sql);
+
+             ResultSet rs = stmt.executeQuery()) {
+
+
+
+            while (rs.next()) {
+
+                ventes.add(trouverVente(conn, rs.getInt("id")));
+
+            }
+        }
+
+        return ventes;
+    }
+
+    private Vente trouverVente(Connection conn, int id) throws SQLException {
+
+        String sql = "SELECT date_vente, client FROM ventes WHERE id = ?";
+
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+
+            stmt.setInt(1, id);
+
+
+
+
             try (ResultSet rs = stmt.executeQuery()) {
+
+                if (!rs.next()) {
+
+
+                    throw new NoSuchElementException("La vente id=" + id + " n'existe pas.");
+
+                }
+
+                // on en gros ici on transforme en objet vente ca...dcp
+                return new Vente(id, rs.getObject("date_vente", LocalDate.class), rs.getString("client"), chargerChaussettes(conn, id)
+
+
+                );
+            }
+        }
+    }
+
+    private void associerChaussettes(Connection conn, int venteId, Set<Integer> chaussetteIds) throws SQLException {
+
+
+        String sql = "UPDATE chaussettes SET vente_id = ? WHERE id = ? AND vente_id IS NULL";
+
+
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+
+            for (int chaussetteId : chaussetteIds) {
+
+                stmt.setInt(1, venteId);
+
+                stmt.setInt(2, chaussetteId);
+
+
+                if (stmt.executeUpdate() == 0) {
+
+                    throw new IllegalStateException("La chaussette id=" + chaussetteId + " n'existe pas ou est déjà vendue.");
+
+                }
+
+            }
+
+        }
+
+    }
+
+    private Set<Chaussette> chargerChaussettes(Connection conn, int venteId) throws SQLException {
+
+
+        String sql = "SELECT id, taille, couleur, tissu, prix FROM chaussettes WHERE vente_id = ? ORDER BY id";
+
+
+        Set<Chaussette> chaussettes = new LinkedHashSet<>(); // gars en ordre les ID ici..
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setInt(1, venteId);
+
+            try (ResultSet rs = stmt.executeQuery()) {
+
+
+
                 while (rs.next()) {
+
+
+
                     chaussettes.add(new Chaussette(
+
                             rs.getInt("id"),
+
                             rs.getString("taille"),
+
                             rs.getString("couleur"),
+
                             rs.getString("tissu"),
+
                             rs.getDouble("prix")
+
                     ));
                 }
             }
         }
+
         return chaussettes;
     }
-
-
 }

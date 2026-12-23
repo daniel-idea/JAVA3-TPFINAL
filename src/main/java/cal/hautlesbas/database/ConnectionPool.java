@@ -14,7 +14,7 @@ public class ConnectionPool {
 
     // On init le pool de connexion call une fois au démarrage.
 
-    public void static initialiser() {
+    public static void initialiser() {
         HikariConfig config = new HikariConfig();
 
         config.setJdbcUrl("jdbc:h2:./data/hautlesbasDB");

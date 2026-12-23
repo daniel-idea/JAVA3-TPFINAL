@@ -40,14 +40,16 @@ public class Chaussette {
     }
 
     public void setCouleur(String couleur) {
-        if(couleur == null || couleur.isEmpty()) {
+        if(couleur == null ||  couleur.isBlank()) {
+
             throw new IllegalArgumentException("La couleure ne peut être vide");
         }
         this.couleur = couleur;
     }
 
     public void setTissu(String tissu) {
-        if(tissu == null || tissu.isEmpty()) {
+        if(tissu == null ||  tissu.isBlank() ) {
+
             throw  new IllegalArgumentException("Le tissu ne peut être vide");
         }
 
@@ -56,7 +58,7 @@ public class Chaussette {
     }
 
     public void setPrix(double prix) {
-        if(prix < 0) {
+        if(prix <= 0) {
             throw new IllegalArgumentException("Le prix doit être positif !");
         }
         this.prix = prix;
